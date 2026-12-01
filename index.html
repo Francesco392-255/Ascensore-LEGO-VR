@@ -1,0 +1,679 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+    <meta charset="UTF-8">
+    <title>Ascensore LEGO Technic VR - Struttura ad X e Fori Meccanici</title>
+    <script src="https://aframe.io/releases/1.4.0/aframe.min.js"></script>
+    <script>
+        let isExploded = false;
+        let currentFloor = 1;
+        let isAnimatingFloor = false;
+
+        const floorConfigs = {
+            1: { cabinY: 0.54, cwY: 2.36, rotX: 0,     fScale: 1.00,  fPosY: 2.15,  bScale: 1.00, bPosY: 2.88 },
+            2: { cabinY: 1.44, cwY: 1.46, rotX: 360,   fScale: 0.625, fPosY: 2.575, bScale: 1.90, bPosY: 2.43 },
+            3: { cabinY: 2.34, cwY: 0.56, rotX: 720,   fScale: 0.25,  fPosY: 3.00,  bScale: 2.80, bPosY: 1.98 }
+        };
+
+        function createRoundedRectShape(width, height, radius) {
+            const shape = new THREE.Shape();
+            const r = Math.min(radius, width / 2 - 0.001, height / 2 - 0.001);
+            const x = -width / 2;
+            const y = -height / 2;
+
+            shape.moveTo(x + r, y);
+            shape.lineTo(x + width - r, y);
+            shape.quadraticCurveTo(x + width, y, x + width, y + r);
+            shape.lineTo(x + width, y + height - r);
+            shape.quadraticCurveTo(x + width, y + height, x + width - r, y + height);
+            shape.lineTo(x + r, y + height);
+            shape.quadraticCurveTo(x, y + height, x, y + height - r);
+            shape.lineTo(x, y + r);
+            shape.quadraticCurveTo(x, y, x + r, y);
+            return shape;
+        }
+
+        // Rettangolo con foro circolare interno (per boccole, flange e carrucole con foro)
+        function createRingShape(outerRadius, innerRadius, segments = 28) {
+            const shape = new THREE.Shape();
+            shape.absarc(0, 0, outerRadius, 0, Math.PI * 2, false);
+
+            if (innerRadius > 0.001 && innerRadius < outerRadius) {
+                const hole = new THREE.Path();
+                hole.absarc(0, 0, innerRadius, 0, Math.PI * 2, true);
+                shape.holes.push(hole);
+            }
+            return shape;
+        }
+
+        function createCapsuleShape(length, width) {
+            const shape = new THREE.Shape();
+            const r = width / 2;
+            const halfBody = Math.max(0.001, length / 2 - r);
+
+            shape.moveTo(-halfBody, -r);
+            shape.lineTo(halfBody, -r);
+            shape.absarc(halfBody, 0, r, -Math.PI / 2, Math.PI / 2, false);
+            shape.lineTo(-halfBody, r);
+            shape.absarc(-halfBody, 0, r, Math.PI / 2, (Math.PI * 3) / 2, false);
+            return shape;
+        }
+
+        // Disco/cilindro forato lungo l'asse X (per carrucole e rocchetti con foro d'albero)
+        AFRAME.registerComponent('holed-disc-x', {
+            schema: {
+                outerRadius: { type: 'number', default: 0.14 },
+                innerRadius: { type: 'number', default: 0.026 },
+                length: { type: 'number', default: 0.04 },
+                color: { type: 'color', default: '#F4C414' },
+                roughness: { type: 'number', default: 0.35 },
+                metalness: { type: 'number', default: 0.08 }
+            },
+            init: function () {
+                const d = this.data;
+                const shape = createRingShape(d.outerRadius, d.innerRadius);
+                const geom = new THREE.ExtrudeGeometry(shape, {
+                    depth: d.length,
+                    bevelEnabled: true,
+                    bevelSegments: 2,
+                    steps: 1,
+                    bevelSize: 0.003,
+                    bevelThickness: 0.003,
+                    curveSegments: 28
+                });
+                geom.rotateY(Math.PI / 2);
+                geom.center();
+
+                const mat = new THREE.MeshStandardMaterial({
+                    color: new THREE.Color(d.color),
+                    roughness: d.roughness,
+                    metalness: d.metalness
+                });
+
+                const mesh = new THREE.Mesh(geom, mat);
+                mesh.castShadow = true;
+                mesh.receiveShadow = true;
+                this.el.setObject3D('mesh', mesh);
+            }
+        });
+
+        AFRAME.registerComponent('lego-beam', {
+            schema: {
+                length: { type: 'number', default: 1.0 },
+                width: { type: 'number', default: 0.075 },
+                depth: { type: 'number', default: 0.055 },
+                color: { type: 'color', default: '#E5E7EB' },
+                socketColor: { type: 'color', default: '#14171D' },
+                holes: { type: 'int', default: 8 },
+                capsule: { type: 'boolean', default: true },
+                axis: { type: 'string', default: 'y' }
+            },
+            init: function () {
+                const d = this.data;
+                const bevel = Math.min(d.width, d.depth) * 0.16;
+                const extrudeDepth = Math.max(0.008, d.depth - bevel * 2);
+
+                const shape = d.capsule
+                    ? createCapsuleShape(d.length, d.width)
+                    : createRoundedRectShape(d.length, d.width, d.width * 0.22);
+
+                const geom = new THREE.ExtrudeGeometry(shape, {
+                    depth: extrudeDepth,
+                    bevelEnabled: true,
+                    bevelSegments: 3,
+                    steps: 1,
+                    bevelSize: bevel,
+                    bevelThickness: bevel
+                });
+                geom.center();
+
+                const mat = new THREE.MeshStandardMaterial({
+                    color: new THREE.Color(d.color),
+                    roughness: 0.36,
+                    metalness: 0.06
+                });
+
+                const meshHolder = new THREE.Group();
+                const bodyMesh = new THREE.Mesh(geom, mat);
+                bodyMesh.castShadow = true;
+                bodyMesh.receiveShadow = true;
+                meshHolder.add(bodyMesh);
+
+                if (d.holes > 0) {
+                    const usable = Math.max(0.02, d.length - d.width * 1.15);
+                    const count = d.holes;
+                    const socketGeom = new THREE.CylinderGeometry(
+                        d.width * 0.24,
+                        d.width * 0.24,
+                        d.depth * 1.08,
+                        14
+                    );
+                    socketGeom.rotateX(Math.PI / 2);
+                    const socketMat = new THREE.MeshStandardMaterial({
+                        color: new THREE.Color(d.socketColor),
+                        roughness: 0.6,
+                        metalness: 0.05
+                    });
+
+                    for (let i = 0; i < count; i++) {
+                        const t = count === 1 ? 0 : i / (count - 1) - 0.5;
+                        const socket = new THREE.Mesh(socketGeom, socketMat);
+                        socket.position.set(t * usable, 0, 0);
+                        meshHolder.add(socket);
+                    }
+                }
+
+                if (d.axis === 'y') {
+                    meshHolder.rotation.z = Math.PI / 2;
+                } else if (d.axis === 'z') {
+                    meshHolder.rotation.y = -Math.PI / 2;
+                }
+
+                this.el.setObject3D('mesh', meshHolder);
+            }
+        });
+
+        // Trave incrociata ad X per i fianchi della torre
+        AFRAME.registerComponent('x-truss', {
+            schema: {
+                width: { type: 'number', default: 0.6 },
+                height: { type: 'number', default: 0.86 },
+                thickness: { type: 'number', default: 0.044 },
+                color: { type: 'color', default: '#A8B0BC' },
+                pinColor: { type: 'color', default: '#0055BF' }
+            },
+            init: function () {
+                const d = this.data;
+                const diagLen = Math.sqrt(d.width * d.width + d.height * d.height);
+                const angleDeg = (Math.atan2(d.width, d.height) * 180) / Math.PI;
+
+                const diagA = document.createElement('a-entity');
+                diagA.setAttribute('lego-beam', `length: ${diagLen}; width: ${d.thickness}; depth: ${d.thickness * 0.9}; color: ${d.color}; holes: 7; axis: y`);
+                diagA.setAttribute('rotation', `${angleDeg} 0 0`);
+                this.el.appendChild(diagA);
+
+                const diagB = document.createElement('a-entity');
+                diagB.setAttribute('lego-beam', `length: ${diagLen}; width: ${d.thickness}; depth: ${d.thickness * 0.9}; color: ${d.color}; holes: 7; axis: y`);
+                diagB.setAttribute('position', `${d.thickness * 0.8} 0 0`);
+                diagB.setAttribute('rotation', `${-angleDeg} 0 0`);
+                this.el.appendChild(diagB);
+
+                const pin = document.createElement('a-cylinder');
+                pin.setAttribute('position', `${d.thickness * 0.4} 0 0`);
+                pin.setAttribute('rotation', '0 0 90');
+                pin.setAttribute('radius', d.thickness * 0.36);
+                pin.setAttribute('height', d.thickness * 2.2);
+                pin.setAttribute('color', d.pinColor);
+                this.el.appendChild(pin);
+            }
+        });
+
+        AFRAME.registerComponent('lego-plate', {
+            schema: {
+                width: { type: 'number', default: 0.5 },
+                height: { type: 'number', default: 0.5 },
+                thickness: { type: 'number', default: 0.035 },
+                radius: { type: 'number', default: 0.025 },
+                color: { type: 'color', default: '#9CA3AF' },
+                roughness: { type: 'number', default: 0.38 },
+                metalness: { type: 'number', default: 0.08 }
+            },
+            init: function () {
+                const d = this.data;
+                const bevel = Math.min(d.thickness * 0.25, 0.008);
+                const extDepth = Math.max(0.006, d.thickness - bevel * 2);
+                const shape = createRoundedRectShape(d.width, d.height, d.radius);
+                const geom = new THREE.ExtrudeGeometry(shape, {
+                    depth: extDepth,
+                    bevelEnabled: true,
+                    bevelSegments: 3,
+                    steps: 1,
+                    bevelSize: bevel,
+                    bevelThickness: bevel
+                });
+                geom.rotateX(-Math.PI / 2);
+                geom.center();
+
+                const mat = new THREE.MeshStandardMaterial({
+                    color: new THREE.Color(d.color),
+                    roughness: d.roughness,
+                    metalness: d.metalness
+                });
+
+                const mesh = new THREE.Mesh(geom, mat);
+                mesh.castShadow = true;
+                mesh.receiveShadow = true;
+                this.el.setObject3D('mesh', mesh);
+            }
+        });
+
+        AFRAME.registerComponent('cabin-roof-grid', {
+            init: function () {
+                const group = new THREE.Group();
+                const greyMat = new THREE.MeshStandardMaterial({ color: '#A6AEBA', roughness: 0.38, metalness: 0.06 });
+                const darkHoleMat = new THREE.MeshStandardMaterial({ color: '#111419', roughness: 0.7 });
+
+                const frameW = 0.68;
+                const frameD = 0.48;
+                const thick = 0.048;
+
+                const frontBar = new THREE.Mesh(new THREE.BoxGeometry(frameW, thick, 0.07), greyMat);
+                frontBar.position.set(0, 0, frameD / 2 - 0.035);
+                group.add(frontBar);
+
+                const backBar = new THREE.Mesh(new THREE.BoxGeometry(frameW, thick, 0.07), greyMat);
+                backBar.position.set(0, 0, -frameD / 2 + 0.035);
+                group.add(backBar);
+
+                const leftBar = new THREE.Mesh(new THREE.BoxGeometry(0.07, thick, frameD), greyMat);
+                leftBar.position.set(-frameW / 2 + 0.035, 0, 0);
+                group.add(leftBar);
+
+                const rightBar = new THREE.Mesh(new THREE.BoxGeometry(0.07, thick, frameD), greyMat);
+                rightBar.position.set(frameW / 2 - 0.035, 0, 0);
+                group.add(rightBar);
+
+                for (let x = -0.22; x <= 0.221; x += 0.088) {
+                    const rib = new THREE.Mesh(new THREE.BoxGeometry(0.032, thick * 0.85, frameD - 0.08), greyMat);
+                    rib.position.set(x, 0, 0);
+                    group.add(rib);
+                }
+                for (let z = -0.14; z <= 0.141; z += 0.07) {
+                    const cross = new THREE.Mesh(new THREE.BoxGeometry(frameW - 0.08, thick * 0.85, 0.028), greyMat);
+                    cross.position.set(0, 0, z);
+                    group.add(cross);
+                }
+
+                const centerRing = new THREE.Mesh(new THREE.CylinderGeometry(0.044, 0.044, thick * 1.15, 16), greyMat);
+                group.add(centerRing);
+                const centerHole = new THREE.Mesh(new THREE.CylinderGeometry(0.021, 0.021, thick * 1.25, 14), darkHoleMat);
+                group.add(centerHole);
+
+                this.el.setObject3D('mesh', group);
+            }
+        });
+
+        AFRAME.registerComponent('mindstorms-motor', {
+            init: function () {
+                const group = new THREE.Group();
+                const bodyShape = createRoundedRectShape(0.52, 0.34, 0.065);
+                const bodyGeom = new THREE.ExtrudeGeometry(bodyShape, {
+                    depth: 0.28,
+                    bevelEnabled: true,
+                    bevelSegments: 4,
+                    steps: 1,
+                    bevelSize: 0.022,
+                    bevelThickness: 0.022
+                });
+                bodyGeom.center();
+
+                const greyMat = new THREE.MeshStandardMaterial({ color: '#C4CAD2', roughness: 0.34, metalness: 0.08 });
+                const darkMat = new THREE.MeshStandardMaterial({ color: '#232730', roughness: 0.48, metalness: 0.12 });
+                const redMat = new THREE.MeshStandardMaterial({ color: '#D93025', roughness: 0.32, metalness: 0.06 });
+
+                const mainBody = new THREE.Mesh(bodyGeom, greyMat);
+                mainBody.position.set(0, 0, -0.1);
+                mainBody.castShadow = true;
+                group.add(mainBody);
+
+                const hubGeom = new THREE.CylinderGeometry(0.135, 0.135, 0.11, 24);
+                hubGeom.rotateZ(Math.PI / 2);
+                const hub = new THREE.Mesh(hubGeom, redMat);
+                hub.position.set(0.24, 0.05, 0.12);
+                group.add(hub);
+
+                const collarGeom = new THREE.CylinderGeometry(0.10, 0.10, 0.05, 24);
+                collarGeom.rotateZ(Math.PI / 2);
+                const collar = new THREE.Mesh(collarGeom, darkMat);
+                collar.position.set(0.18, 0.05, 0.12);
+                group.add(collar);
+
+                const portGeom = new THREE.BoxGeometry(0.17, 0.14, 0.05);
+                const port = new THREE.Mesh(portGeom, darkMat);
+                port.position.set(0, -0.02, -0.31);
+                group.add(port);
+
+                this.el.setObject3D('mesh', group);
+            }
+        });
+
+        AFRAME.registerComponent('touch-sensor', {
+            schema: {
+                tipId: { type: 'string', default: '' },
+                tipColor: { type: 'color', default: '#FF6B00' }
+            },
+            init: function () {
+                const d = this.data;
+                const group = new THREE.Group();
+
+                const boxShape = createRoundedRectShape(0.22, 0.16, 0.03);
+                const boxGeom = new THREE.ExtrudeGeometry(boxShape, {
+                    depth: 0.17,
+                    bevelEnabled: true,
+                    bevelSegments: 3,
+                    steps: 1,
+                    bevelSize: 0.012,
+                    bevelThickness: 0.012
+                });
+                boxGeom.center();
+
+                const housingMat = new THREE.MeshStandardMaterial({ color: '#C2C8D1', roughness: 0.36, metalness: 0.08 });
+                const housing = new THREE.Mesh(boxGeom, housingMat);
+                housing.castShadow = true;
+                group.add(housing);
+
+                const tipShape = createRoundedRectShape(0.085, 0.085, 0.02);
+                const tipGeom = new THREE.ExtrudeGeometry(tipShape, {
+                    depth: 0.055,
+                    bevelEnabled: true,
+                    bevelSegments: 3,
+                    steps: 1,
+                    bevelSize: 0.008,
+                    bevelThickness: 0.008
+                });
+                tipGeom.rotateY(Math.PI / 2);
+                tipGeom.center();
+
+                const tipMat = new THREE.MeshStandardMaterial({ color: new THREE.Color(d.tipColor), roughness: 0.32, metalness: 0.05 });
+                const tip = new THREE.Mesh(tipGeom, tipMat);
+                tip.position.set(0.135, 0, 0);
+                tip.name = d.tipId || 'sensor-tip';
+                group.add(tip);
+
+                this.el.setObject3D('mesh', group);
+                this.tipMesh = tip;
+            },
+            update: function () {
+                if (this.tipMesh) {
+                    this.tipMesh.material.color.set(this.data.tipColor);
+                }
+            }
+        });
+
+        function setAnim(el, name, prop, toVal, dur, easing) {
+            el.setAttribute(`animation__${name}`, `property: ${prop}; to: ${toVal}; dur: ${dur}; easing: ${easing};`);
+        }
+
+        function toggleExplode() {
+            isExploded = !isExploded;
+
+            const motorGroup = document.querySelector('#motor-assembly');
+            const pulley = document.querySelector('#pulley-system');
+            const shaft = document.querySelector('#motor-shaft');
+            const cabin = document.querySelector('#cabin');
+            const cabinRoof = document.querySelector('#cabin-roof');
+            const cabinInner = document.querySelector('#cabin-inner-frame');
+            const counterweight = document.querySelector('#counterweight');
+            const sensors = document.querySelector('#sensors-group');
+            const xLeft = document.querySelector('#x-trusses-left');
+            const xRight = document.querySelector('#x-trusses-right');
+            const btnExplode = document.querySelector('#btn-explode');
+
+            if (isExploded) {
+                btnExplode.setAttribute('color', '#F39C12');
+                setAnim(motorGroup, 'exp', 'position', '-0.78 3.68 -0.45', 1000, 'easeOutQuad');
+                // Sfila l'albero verso destra lasciando ben visibile il foro passante nella carrucola e nei supporti
+                setAnim(shaft, 'exp', 'position', '1.15 3.35 0.05', 1000, 'easeOutQuad');
+                setAnim(pulley, 'exp', 'position', '0 3.72 0.72', 1000, 'easeOutQuad');
+                setAnim(cabin, 'exp', 'position', '0 1.25 1.25', 1000, 'easeOutQuad');
+                setAnim(cabinRoof, 'exp', 'position', '0 0.68 0', 1000, 'easeOutQuad');
+                setAnim(cabinInner, 'exp', 'position', '0 0 0.35', 1000, 'easeOutQuad');
+                setAnim(counterweight, 'exp', 'position', '0 1.95 -1.15', 1000, 'easeOutQuad');
+                setAnim(sensors, 'exp', 'position', '1.25 1.5 0.05', 1000, 'easeOutQuad');
+                setAnim(xLeft, 'exp', 'position', '-0.95 0 0', 1000, 'easeOutQuad');
+                setAnim(xRight, 'exp', 'position', '0.95 0 0', 1000, 'easeOutQuad');
+            } else {
+                btnExplode.setAttribute('color', '#E74C3C');
+                const cfg = floorConfigs[currentFloor];
+                setAnim(motorGroup, 'exp', 'position', '-0.25 3.28 -0.15', 1000, 'easeInOutQuad');
+                setAnim(shaft, 'exp', 'position', '0 3.35 0.05', 1000, 'easeInOutQuad');
+                setAnim(pulley, 'exp', 'position', '0 3.35 0.05', 1000, 'easeInOutQuad');
+                setAnim(cabin, 'exp', 'position', `0 ${cfg.cabinY} 0.05`, 1000, 'easeInOutQuad');
+                setAnim(cabinRoof, 'exp', 'position', '0 0.42 0', 1000, 'easeInOutQuad');
+                setAnim(cabinInner, 'exp', 'position', '0 0 0', 1000, 'easeInOutQuad');
+                setAnim(counterweight, 'exp', 'position', `0 ${cfg.cwY} -0.35`, 1000, 'easeInOutQuad');
+                setAnim(sensors, 'exp', 'position', '0.58 1.5 0.05', 1000, 'easeInOutQuad');
+                setAnim(xLeft, 'exp', 'position', '0 0 0', 1000, 'easeInOutQuad');
+                setAnim(xRight, 'exp', 'position', '0 0 0', 1000, 'easeInOutQuad');
+            }
+        }
+
+        function goToFloor(targetFloor) {
+            if (isExploded || targetFloor === currentFloor || isAnimatingFloor) return;
+
+            isAnimatingFloor = true;
+            const distance = Math.abs(targetFloor - currentFloor);
+            const duration = distance * 1400;
+            currentFloor = targetFloor;
+            const cfg = floorConfigs[targetFloor];
+
+            const cabin = document.querySelector('#cabin');
+            const counterweight = document.querySelector('#counterweight');
+            const pulley = document.querySelector('#pulley-system');
+            const shaft = document.querySelector('#motor-shaft');
+            const frontCable = document.querySelector('#cable-front');
+            const backCable = document.querySelector('#cable-back');
+            const statusText = document.querySelector('#floor-display');
+
+            statusText.setAttribute('value', `PIANO ATTUALE: ${targetFloor}`);
+
+            for (let i = 1; i <= 3; i++) {
+                const btn = document.querySelector(`#btn-floor-${i}`);
+                const sensor = document.querySelector(`#sensor-${i}`);
+                if (i === targetFloor) {
+                    btn.setAttribute('color', '#2ECC71');
+                    sensor.setAttribute('touch-sensor', 'tipColor', '#00FF66');
+                } else {
+                    btn.setAttribute('color', '#34495E');
+                    sensor.setAttribute('touch-sensor', 'tipColor', '#FF6B00');
+                }
+            }
+
+            setAnim(cabin, 'move', 'position', `0 ${cfg.cabinY} 0.05`, duration, 'easeInOutSine');
+            setAnim(counterweight, 'move', 'position', `0 ${cfg.cwY} -0.35`, duration, 'easeInOutSine');
+            setAnim(pulley, 'move', 'rotation', `${cfg.rotX} 0 0`, duration, 'easeInOutSine');
+            setAnim(shaft, 'move', 'rotation', `${cfg.rotX} 0 90`, duration, 'easeInOutSine');
+            setAnim(frontCable, 'scale', 'scale', `1 ${cfg.fScale} 1`, duration, 'easeInOutSine');
+            setAnim(frontCable, 'pos', 'position', `0 ${cfg.fPosY} 0.05`, duration, 'easeInOutSine');
+            setAnim(backCable, 'scale', 'scale', `1 ${cfg.bScale} 1`, duration, 'easeInOutSine');
+            setAnim(backCable, 'pos', 'position', `0 ${cfg.bPosY} -0.35`, duration, 'easeInOutSine');
+
+            setTimeout(() => {
+                isAnimatingFloor = false;
+            }, duration);
+        }
+    </script>
+</head>
+<body>
+    <a-scene renderer="antialias: true; colorManagement: true; physicallyCorrectLights: true">
+        <!-- Illuminazione -->
+        <a-light type="ambient" color="#DCE2EC" intensity="0.85"></a-light>
+        <a-light type="directional" color="#FFFDF8" intensity="1.15" position="3 5 4"></a-light>
+        <a-light type="directional" color="#B7CEFF" intensity="0.45" position="-3 3 -3"></a-light>
+
+        <!-- Ambiente -->
+        <a-sky color="#161920"></a-sky>
+        <a-plane position="0 0 0" rotation="-90 0 0" width="14" height="14" color="#262B36" material="roughness: 0.85"></a-plane>
+        <a-grid-helper position="0 0.01 0" size="14" divisions="14" color-center-line="#4A5262" color-grid="#333946"></a-grid-helper>
+
+        <!-- Camera, Cursore Gaze e Controller VR -->
+        <a-entity position="0 1.75 4.35">
+            <a-camera>
+                <a-cursor fuse="true" fuse-timeout="1000" color="#FFCC00" scale="0.8 0.8 0.8" raycaster="objects: .clickable"></a-cursor>
+            </a-camera>
+            <a-entity laser-controls="hand: right" raycaster="objects: .clickable"></a-entity>
+            <a-entity laser-controls="hand: left" raycaster="objects: .clickable"></a-entity>
+        </a-entity>
+
+        <!-- ================= ASCENSORE LEGO TECHNIC AD X ================= -->
+        <a-entity id="lego-elevator" position="0 0 0">
+
+            <!-- 1. BASE, STABILIZZATORI LATERALI E PEDANA FRONTALE NERA -->
+            <a-entity id="base">
+                <a-entity lego-plate="width: 1.22; height: 0.90; thickness: 0.065; radius: 0.025; color: #D5DAE2" position="0 0.032 0"></a-entity>
+                <a-entity lego-beam="length: 0.78; width: 0.065; depth: 0.05; color: #8B93A0; holes: 9; axis: z" position="-0.68 0.025 0"></a-entity>
+                <a-entity lego-beam="length: 0.78; width: 0.065; depth: 0.05; color: #8B93A0; holes: 9; axis: z" position="0.68 0.025 0"></a-entity>
+                <a-entity lego-plate="width: 0.82; height: 0.28; thickness: 0.045; radius: 0.02; color: #191C22" position="0 0.022 0.56"></a-entity>
+                <a-entity lego-plate="width: 0.76; height: 0.16; thickness: 0.045; radius: 0.015; color: #22262E" position="0 0.06 0.48"></a-entity>
+            </a-entity>
+
+            <!-- 2. MONTANTI VERTICALI, PIANI E PORTALE SUPERIORE -->
+            <a-entity id="tower-frame">
+                <a-entity lego-beam="length: 3.10; width: 0.072; depth: 0.062; color: #E6EAF0; socketColor: #14171D; holes: 24; axis: y" position="-0.45 1.60 0.30"></a-entity>
+                <a-entity lego-beam="length: 3.10; width: 0.072; depth: 0.062; color: #E6EAF0; socketColor: #14171D; holes: 24; axis: y" position="0.45 1.60 0.30"></a-entity>
+                <a-entity lego-beam="length: 3.10; width: 0.072; depth: 0.062; color: #757D8A; socketColor: #12151B; holes: 24; axis: y" position="-0.45 1.60 -0.30"></a-entity>
+                <a-entity lego-beam="length: 3.10; width: 0.072; depth: 0.062; color: #757D8A; socketColor: #12151B; holes: 24; axis: y" position="0.45 1.60 -0.30"></a-entity>
+
+                <!-- Piano 1 -->
+                <a-entity lego-beam="length: 0.98; width: 0.068; depth: 0.058; color: #20252E; socketColor: #101318; holes: 11; axis: x" position="0 1.00 0.30"></a-entity>
+                <a-entity lego-beam="length: 0.98; width: 0.068; depth: 0.058; color: #757D8A; socketColor: #14171D; holes: 11; axis: x" position="0 1.00 -0.30"></a-entity>
+                <a-entity lego-plate="width: 0.78; height: 0.22; thickness: 0.035; radius: 0.015; color: #191C22" position="0 1.01 0.38"></a-entity>
+
+                <!-- Piano 2 -->
+                <a-entity lego-beam="length: 0.98; width: 0.068; depth: 0.058; color: #20252E; socketColor: #101318; holes: 11; axis: x" position="0 1.90 0.30"></a-entity>
+                <a-entity lego-beam="length: 0.98; width: 0.068; depth: 0.058; color: #757D8A; socketColor: #14171D; holes: 11; axis: x" position="0 1.90 -0.30"></a-entity>
+                <a-entity lego-plate="width: 0.78; height: 0.22; thickness: 0.035; radius: 0.015; color: #191C22" position="0 1.91 0.38"></a-entity>
+
+                <!-- Piano 3 (Coronato superiore) -->
+                <a-entity lego-beam="length: 1.04; width: 0.075; depth: 0.062; color: #969EAC; socketColor: #14171D; holes: 12; axis: x" position="0 2.85 0.30"></a-entity>
+                <a-entity lego-beam="length: 1.04; width: 0.075; depth: 0.062; color: #969EAC; socketColor: #14171D; holes: 12; axis: x" position="0 2.85 -0.30"></a-entity>
+                <a-entity lego-beam="length: 0.68; width: 0.075; depth: 0.062; color: #969EAC; socketColor: #14171D; holes: 8; axis: z" position="-0.45 2.85 0"></a-entity>
+                <a-entity lego-beam="length: 0.68; width: 0.075; depth: 0.062; color: #969EAC; socketColor: #14171D; holes: 8; axis: z" position="0.45 2.85 0"></a-entity>
+
+                <!-- Supporti superiori con foro d'albero (z = 0.05) -->
+                <a-entity lego-beam="length: 0.52; width: 0.068; depth: 0.058; color: #848C99; socketColor: #14171D; holes: 6; axis: y" position="-0.25 3.15 0.05"></a-entity>
+                <a-entity lego-beam="length: 0.52; width: 0.068; depth: 0.058; color: #848C99; socketColor: #14171D; holes: 6; axis: y" position="0.25 3.15 0.05"></a-entity>
+                <!-- Boccole forate fisse sui supporti dove passa l'albero -->
+                <a-entity holed-disc-x="outerRadius: 0.042; innerRadius: 0.023; length: 0.065; color: #363C47" position="-0.25 3.35 0.05"></a-entity>
+                <a-entity holed-disc-x="outerRadius: 0.042; innerRadius: 0.023; length: 0.065; color: #363C47" position="0.25 3.35 0.05"></a-entity>
+            </a-entity>
+
+            <!-- 3. STRUTTURA RETICOLARE AD X SUI FIANCHI -->
+            <a-entity id="x-trusses-left">
+                <a-entity x-truss="width: 0.58; height: 0.86; thickness: 0.044; color: #A8B0BC; pinColor: #0055BF" position="-0.47 0.56 0"></a-entity>
+                <a-entity x-truss="width: 0.58; height: 0.86; thickness: 0.044; color: #A8B0BC; pinColor: #0055BF" position="-0.47 1.45 0"></a-entity>
+                <a-entity x-truss="width: 0.58; height: 0.88; thickness: 0.044; color: #A8B0BC; pinColor: #0055BF" position="-0.47 2.38 0"></a-entity>
+            </a-entity>
+
+            <a-entity id="x-trusses-right">
+                <a-entity x-truss="width: 0.58; height: 0.86; thickness: 0.044; color: #8E96A4; pinColor: #D92B2B" position="0.46 0.56 0"></a-entity>
+                <a-entity x-truss="width: 0.58; height: 0.86; thickness: 0.044; color: #8E96A4; pinColor: #D92B2B" position="0.46 1.45 0"></a-entity>
+                <a-entity x-truss="width: 0.58; height: 0.88; thickness: 0.044; color: #8E96A4; pinColor: #D92B2B" position="0.46 2.38 0"></a-entity>
+            </a-entity>
+
+            <!-- 4. MOTORE MINDSTORMS SAGOMATO -->
+            <a-entity id="motor-assembly" mindstorms-motor position="-0.25 3.28 -0.15"></a-entity>
+
+            <!-- 5. ALBERO NERO DI TRASMISSIONE (sfilabile in esplosione lasciando i fori) -->
+            <a-cylinder id="motor-shaft" position="0 3.35 0.05" rotation="0 0 90" radius="0.022" height="0.98" color="#15181E" material="roughness: 0.38"></a-cylinder>
+
+            <!-- 6. CARRUCOLA / ROCCHETTO CON FORO PASSANTE PER L'ALBERO -->
+            <a-entity id="pulley-system" position="0 3.35 0.05">
+                <!-- Flangia sinistra gialla forata -->
+                <a-entity holed-disc-x="outerRadius: 0.145; innerRadius: 0.025; length: 0.022; color: #F4C414" position="-0.085 0 0"></a-entity>
+                <!-- Rocchetto centrale forato con spago -->
+                <a-entity holed-disc-x="outerRadius: 0.082; innerRadius: 0.025; length: 0.146; color: #E8D7B7; roughness: 0.78" position="0 0 0"></a-entity>
+                <!-- Spire di corda in rilievo -->
+                <a-torus position="-0.035 0 0" rotation="0 90 0" radius="0.088" radius-tubular="0.009" color="#D6C098"></a-torus>
+                <a-torus position="0 0 0" rotation="0 90 0" radius="0.088" radius-tubular="0.009" color="#DEC9A4"></a-torus>
+                <a-torus position="0.035 0 0" rotation="0 90 0" radius="0.088" radius-tubular="0.009" color="#D6C098"></a-torus>
+                <!-- Flangia destra rossa forata -->
+                <a-entity holed-disc-x="outerRadius: 0.145; innerRadius: 0.025; length: 0.022; color: #D93025" position="0.085 0 0"></a-entity>
+            </a-entity>
+
+            <!-- 7. CAVI E RINVIO POSTERIORE -->
+            <a-cylinder id="cable-front" position="0 2.15 0.05" radius="0.008" height="2.4" color="#F6E8CC"></a-cylinder>
+            <a-entity holed-disc-x="outerRadius: 0.044; innerRadius: 0.016; length: 0.14; color: #4B5260" position="0 3.35 -0.35"></a-entity>
+            <a-cylinder id="cable-back" position="0 2.88 -0.35" radius="0.008" height="0.9" color="#F6E8CC"></a-cylinder>
+
+            <!-- 8. CONTRAPPESO ARROTONDATO -->
+            <a-entity id="counterweight" position="0 2.36 -0.35">
+                <a-torus position="0 0.185 0" radius="0.032" radius-tubular="0.008" color="#262A33"></a-torus>
+                <a-entity lego-plate="width: 0.28; height: 0.14; thickness: 0.32; radius: 0.025; color: #3A404D; metalness: 0.25" position="0 0 0"></a-entity>
+                <a-entity lego-plate="width: 0.21; height: 0.025; thickness: 0.24; radius: 0.018; color: #B8292F" position="0 0 0.075"></a-entity>
+            </a-entity>
+
+            <!-- 9. CABINA DI CARICO APERTA A GABBIA TECHNIC -->
+            <a-entity id="cabin" position="0 0.54 0.05">
+                <a-entity id="cabin-roof" cabin-roof-grid position="0 0.42 0"></a-entity>
+
+                <a-entity lego-plate="width: 0.68; height: 0.48; thickness: 0.045; radius: 0.025; color: #232730" position="0 -0.42 0"></a-entity>
+                <a-entity lego-plate="width: 0.56; height: 0.38; thickness: 0.025; radius: 0.015; color: #8A929E" position="0 -0.39 0"></a-entity>
+
+                <!-- 4 Montanti angolari della cabina -->
+                <a-entity lego-beam="length: 0.84; width: 0.055; depth: 0.05; color: #D8DDE6; holes: 7; axis: y" position="-0.30 0 0.20"></a-entity>
+                <a-entity lego-beam="length: 0.84; width: 0.055; depth: 0.05; color: #D8DDE6; holes: 7; axis: y" position="0.30 0 0.20"></a-entity>
+                <a-entity lego-beam="length: 0.84; width: 0.055; depth: 0.05; color: #1B1E26; holes: 7; axis: y" position="-0.30 0 -0.20"></a-entity>
+                <a-entity lego-beam="length: 0.84; width: 0.055; depth: 0.05; color: #1B1E26; holes: 7; axis: y" position="0.30 0 -0.20"></a-entity>
+
+                <!-- Traversi laterali -->
+                <a-entity lego-beam="length: 0.44; width: 0.05; depth: 0.045; color: #7C8492; holes: 4; axis: z" position="-0.30 0.22 0"></a-entity>
+                <a-entity lego-beam="length: 0.44; width: 0.05; depth: 0.045; color: #7C8492; holes: 4; axis: z" position="0.30 0.22 0"></a-entity>
+                <a-entity lego-beam="length: 0.44; width: 0.05; depth: 0.045; color: #7C8492; holes: 4; axis: z" position="-0.30 -0.22 0"></a-entity>
+                <a-entity lego-beam="length: 0.44; width: 0.05; depth: 0.045; color: #7C8492; holes: 4; axis: z" position="0.30 -0.22 0"></a-entity>
+
+                <!-- Telaietto centrale grigio di carico -->
+                <a-entity id="cabin-inner-frame" position="0 0 0">
+                    <a-entity lego-beam="length: 0.76; width: 0.052; depth: 0.048; color: #A8B0BC; holes: 6; axis: y" position="-0.14 0 0.14"></a-entity>
+                    <a-entity lego-beam="length: 0.76; width: 0.052; depth: 0.048; color: #A8B0BC; holes: 6; axis: y" position="0.14 0 0.14"></a-entity>
+                    <a-entity lego-plate="width: 0.22; height: 0.035; thickness: 0.68; radius: 0.012; color: #8D95A2" position="0 0 0.14"></a-entity>
+                    <a-entity lego-beam="length: 0.76; width: 0.052; depth: 0.048; color: #20242D; holes: 6; axis: y" position="-0.14 0 -0.14"></a-entity>
+                    <a-entity lego-beam="length: 0.76; width: 0.052; depth: 0.048; color: #20242D; holes: 6; axis: y" position="0.14 0 -0.14"></a-entity>
+                </a-entity>
+
+                <!-- Pin blu Technic -->
+                <a-cylinder position="-0.23 0.24 0.18" rotation="90 0 0" radius="0.016" height="0.04" color="#0055BF"></a-cylinder>
+                <a-cylinder position="-0.23 0.08 0.18" rotation="90 0 0" radius="0.016" height="0.04" color="#0055BF"></a-cylinder>
+                <a-cylinder position="-0.23 -0.08 0.18" rotation="90 0 0" radius="0.016" height="0.04" color="#0055BF"></a-cylinder>
+                <a-cylinder position="-0.23 -0.24 0.18" rotation="90 0 0" radius="0.016" height="0.04" color="#0055BF"></a-cylinder>
+
+                <a-cylinder position="0.23 0.24 0.18" rotation="90 0 0" radius="0.016" height="0.04" color="#0055BF"></a-cylinder>
+                <a-cylinder position="0.23 0.08 0.18" rotation="90 0 0" radius="0.016" height="0.04" color="#0055BF"></a-cylinder>
+                <a-cylinder position="0.23 -0.08 0.18" rotation="90 0 0" radius="0.016" height="0.04" color="#0055BF"></a-cylinder>
+                <a-cylinder position="0.23 -0.24 0.18" rotation="90 0 0" radius="0.016" height="0.04" color="#0055BF"></a-cylinder>
+
+                <a-cylinder position="-0.23 0.24 -0.18" rotation="90 0 0" radius="0.016" height="0.04" color="#0055BF"></a-cylinder>
+                <a-cylinder position="-0.23 0.08 -0.18" rotation="90 0 0" radius="0.016" height="0.04" color="#0055BF"></a-cylinder>
+                <a-cylinder position="-0.23 -0.08 -0.18" rotation="90 0 0" radius="0.016" height="0.04" color="#0055BF"></a-cylinder>
+                <a-cylinder position="-0.23 -0.24 -0.18" rotation="90 0 0" radius="0.016" height="0.04" color="#0055BF"></a-cylinder>
+
+                <a-cylinder position="0.23 0.24 -0.18" rotation="90 0 0" radius="0.016" height="0.04" color="#0055BF"></a-cylinder>
+                <a-cylinder position="0.23 0.08 -0.18" rotation="90 0 0" radius="0.016" height="0.04" color="#0055BF"></a-cylinder>
+                <a-cylinder position="0.23 -0.08 -0.18" rotation="90 0 0" radius="0.016" height="0.04" color="#0055BF"></a-cylinder>
+                <a-cylinder position="0.23 -0.24 -0.18" rotation="90 0 0" radius="0.016" height="0.04" color="#0055BF"></a-cylinder>
+            </a-entity>
+
+            <!-- 10. SENSORI LATERALI CON PUNTALE ARANCIONE CLICCABILI -->
+            <a-entity id="sensors-group" position="0.58 1.50 0.05">
+                <a-entity id="sensor-1" touch-sensor="tipId: tip-1; tipColor: #00FF66" position="0 -0.80 0" class="clickable" onclick="goToFloor(1)"></a-entity>
+                <a-entity id="sensor-2" touch-sensor="tipId: tip-2; tipColor: #FF6B00" position="0 0.10 0" class="clickable" onclick="goToFloor(2)"></a-entity>
+                <a-entity id="sensor-3" touch-sensor="tipId: tip-3; tipColor: #FF6B00" position="0 1.00 0" class="clickable" onclick="goToFloor(3)"></a-entity>
+            </a-entity>
+
+        </a-entity>
+
+        <!-- ================= CONSOLE DI CONTROLLO INTERATTIVA VR ================= -->
+        <a-entity position="0 0.9 2.35" rotation="-25 0 0">
+            <a-box position="0 0.1 -0.05" width="2.45" height="0.92" depth="0.05" color="#1C2129"></a-box>
+            <a-text id="floor-display" value="PIANO ATTUALE: 1" align="center" position="0 0.39 0" scale="0.45 0.45 0.45" color="#00FFCC"></a-text>
+
+            <a-box id="btn-floor-1" position="-0.76 0.08 0" width="0.66" height="0.3" depth="0.08" color="#2ECC71" class="clickable" onclick="goToFloor(1)">
+                <a-text value="PIANO 1" align="center" position="0 0 0.05" scale="0.4 0.4 0.4" color="#FFF"></a-text>
+            </a-box>
+
+            <a-box id="btn-floor-2" position="0 0.08 0" width="0.66" height="0.3" depth="0.08" color="#34495E" class="clickable" onclick="goToFloor(2)">
+                <a-text value="PIANO 2" align="center" position="0 0 0.05" scale="0.4 0.4 0.4" color="#FFF"></a-text>
+            </a-box>
+
+            <a-box id="btn-floor-3" position="0.76 0.08 0" width="0.66" height="0.3" depth="0.08" color="#34495E" class="clickable" onclick="goToFloor(3)">
+                <a-text value="PIANO 3" align="center" position="0 0 0.05" scale="0.4 0.4 0.4" color="#FFF"></a-text>
+            </a-box>
+
+            <a-box id="btn-explode" position="0 -0.25 0" width="2.18" height="0.25" depth="0.08" color="#E74C3C" class="clickable" onclick="toggleExplode()">
+                <a-text value="ESPLODI / UNISCI COMPONENTI" align="center" position="0 0 0.05" scale="0.38 0.38 0.38" color="#FFF"></a-text>
+            </a-box>
+        </a-entity>
+
+    </a-scene>
+</body>
+</html>
