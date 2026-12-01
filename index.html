@@ -2,7 +2,7 @@
 <html lang="it">
 <head>
     <meta charset="UTF-8">
-    <title>Ascensore LEGO Technic VR - Controllo Gamepad</title>
+    <title>Ascensore LEGO Technic VR - Pulsantiera Minimal e Controlli VR</title>
     <script src="https://aframe.io/releases/1.4.0/aframe.min.js"></script>
     <script>
         let isExploded = false;
@@ -15,43 +15,38 @@
             3: { cabinY: 2.34, cwY: 0.56, rotX: 720,   fScale: 0.25,  fPosY: 3.00,  bScale: 2.80, bPosY: 1.98 }
         };
 
-        // Lettura diretta dei gamepad WebXR per spostamento fluido e affidabile con i controller
+        // Lettura combinata Gamepad standard + WebXR inputSources per massima compatibilità sui visori
         AFRAME.registerComponent('gamepad-locomotion', {
             schema: {
-                speed: { type: 'number', default: 2.4 },
+                speed: { type: 'number', default: 2.5 },
                 verticalSpeed: { type: 'number', default: 1.8 },
-                deadzone: { type: 'number', default: 0.18 }
+                deadzone: { type: 'number', default: 0.16 }
             },
             init: function () {
                 this.snapCooldown = false;
                 this.statusEl = document.querySelector('#vr-move-status');
-            },
-            getControllers: function () {
-                const gamepads = navigator.getGamepads ? navigator.getGamepads() : [];
-                let leftPad = null;
-                let rightPad = null;
+                this.xrSession = null;
 
-                for (let i = 0; i < gamepads.length; i++) {
-                    const gp = gamepads[i];
-                    if (!gp || !gp.connected) continue;
-                    if (gp.hand === 'left') leftPad = gp;
-                    else if (gp.hand === 'right') rightPad = gp;
-                    else if (!leftPad) leftPad = gp;
-                    else if (!rightPad) rightPad = gp;
-                }
-                return { leftPad, rightPad };
+                this.el.sceneEl.addEventListener('enter-vr', () => {
+                    const xr = this.el.sceneEl.renderer && this.el.sceneEl.renderer.xr;
+                    if (xr && typeof xr.getSession === 'function') {
+                        this.xrSession = xr.getSession();
+                    }
+                });
+                this.el.sceneEl.addEventListener('exit-vr', () => {
+                    this.xrSession = null;
+                });
             },
-            readStick: function (gp) {
-                if (!gp || !gp.axes) return { x: 0, y: 0 };
-                // Sui controller XR standard gli assi del thumbstick sono spesso [2, 3] o [0, 1]
+            extractStick: function (axes) {
+                if (!axes || axes.length < 2) return { x: 0, y: 0 };
                 let x = 0;
                 let y = 0;
-                if (gp.axes.length >= 4) {
-                    x = Math.abs(gp.axes[2]) > Math.abs(gp.axes[0]) ? gp.axes[2] : gp.axes[0];
-                    y = Math.abs(gp.axes[3]) > Math.abs(gp.axes[1]) ? gp.axes[3] : gp.axes[1];
-                } else if (gp.axes.length >= 2) {
-                    x = gp.axes[0];
-                    y = gp.axes[1];
+                if (axes.length >= 4) {
+                    x = Math.abs(axes[2]) > Math.abs(axes[0]) ? axes[2] : axes[0];
+                    y = Math.abs(axes[3]) > Math.abs(axes[1]) ? axes[3] : axes[1];
+                } else {
+                    x = axes[0];
+                    y = axes[1];
                 }
                 const dz = this.data.deadzone;
                 return {
@@ -59,25 +54,75 @@
                     y: Math.abs(y) > dz ? y : 0
                 };
             },
+            collectInputs: function () {
+                let leftStick = { x: 0, y: 0 };
+                let rightStick = { x: 0, y: 0 };
+                let upPressed = false;
+                let downPressed = false;
+                let detectedCount = 0;
+
+                // 1. Prova prima dagli inputSources della sessione WebXR attiva
+                if (this.xrSession && this.xrSession.inputSources) {
+                    for (const source of this.xrSession.inputSources) {
+                        if (!source.gamepad) continue;
+                        detectedCount++;
+                        const gp = source.gamepad;
+                        const stick = this.extractStick(gp.axes);
+
+                        if (source.handedness === 'left') {
+                            if (stick.x !== 0 || stick.y !== 0) leftStick = stick;
+                            if (gp.buttons && gp.buttons[4] && gp.buttons[4].pressed) upPressed = true;
+                            if (gp.buttons && gp.buttons[5] && gp.buttons[5].pressed) downPressed = true;
+                        } else if (source.handedness === 'right') {
+                            if (stick.x !== 0 || stick.y !== 0) rightStick = stick;
+                            if (gp.buttons && gp.buttons[4] && gp.buttons[4].pressed) upPressed = true;
+                            if (gp.buttons && gp.buttons[5] && gp.buttons[5].pressed) downPressed = true;
+                        } else {
+                            if (stick.x !== 0 || stick.y !== 0) leftStick = stick;
+                        }
+                    }
+                }
+
+                // 2. Fallback su navigator.getGamepads()
+                const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+                for (let i = 0; i < pads.length; i++) {
+                    const gp = pads[i];
+                    if (!gp || !gp.connected) continue;
+                    detectedCount++;
+                    const stick = this.extractStick(gp.axes);
+
+                    if (gp.hand === 'left' || (i === 0 && !gp.hand)) {
+                        if (leftStick.x === 0 && leftStick.y === 0) leftStick = stick;
+                    }
+                    if (gp.hand === 'right' || (i === 1 && !gp.hand)) {
+                        if (rightStick.x === 0 && rightStick.y === 0) rightStick = stick;
+                    }
+                    if (gp.buttons) {
+                        if (gp.buttons[4] && gp.buttons[4].pressed) upPressed = true;
+                        if (gp.buttons[5] && gp.buttons[5].pressed) downPressed = true;
+                    }
+                }
+
+                return { leftStick, rightStick, upPressed, downPressed, detectedCount };
+            },
             tick: function (time, timeDelta) {
                 const dt = Math.min(timeDelta / 1000, 0.05);
                 const rig = this.el;
                 const camera = rig.querySelector('a-camera');
-                const { leftPad, rightPad } = this.getControllers();
+                const { leftStick, rightStick, upPressed, downPressed, detectedCount } = this.collectInputs();
 
-                if (!leftPad && !rightPad) {
+                if (detectedCount === 0) {
                     if (this.statusEl) {
-                        this.statusEl.setAttribute('value', 'CONTROLLER: IN ATTESA (MUOVI UNA LEVETTA)');
+                        this.statusEl.setAttribute('value', 'PAD: NESSUN CONTROLLER RILEVATO');
                     }
                     return;
                 }
 
-                const leftStick = this.readStick(leftPad);
-                const rightStick = this.readStick(rightPad);
                 let moving = false;
 
-                // 1. Spostamento orizzontale (avanti/indietro/destra/sinistra) con levetta sinistra
-                if (leftStick.x !== 0 || leftStick.y !== 0) {
+                // Movimento orizzontale con levetta sinistra (o destra se la sinistra è ferma)
+                const moveStick = (leftStick.x !== 0 || leftStick.y !== 0) ? leftStick : { x: 0, y: 0 };
+                if (moveStick.x !== 0 || moveStick.y !== 0) {
                     const forward = new THREE.Vector3();
                     camera.object3D.getWorldDirection(forward);
                     forward.y = 0;
@@ -90,22 +135,16 @@
                     const right = new THREE.Vector3();
                     right.crossVectors(forward, new THREE.Vector3(0, 1, 0)).normalize();
 
-                    // In XR thumbstick y negativo = avanti
-                    rig.object3D.position.addScaledVector(forward, -leftStick.y * this.data.speed * dt);
-                    rig.object3D.position.addScaledVector(right, leftStick.x * this.data.speed * dt);
+                    rig.object3D.position.addScaledVector(forward, -moveStick.y * this.data.speed * dt);
+                    rig.object3D.position.addScaledVector(right, moveStick.x * this.data.speed * dt);
                     moving = true;
                 }
 
-                // 2. Salita / Discesa con levetta destra (su/giù) o pulsanti A / B
+                // Salita / Discesa con levetta destra su/giù o tasti A / B
                 let verticalDir = 0;
-                if (rightStick.y !== 0) {
-                    verticalDir = -rightStick.y;
-                }
-                if (rightPad && rightPad.buttons) {
-                    // Tasto A (spesso indice 4) = su, Tasto B (spesso indice 5) = giù
-                    if (rightPad.buttons[4] && rightPad.buttons[4].pressed) verticalDir += 1;
-                    if (rightPad.buttons[5] && rightPad.buttons[5].pressed) verticalDir -= 1;
-                }
+                if (rightStick.y !== 0) verticalDir += -rightStick.y;
+                if (upPressed) verticalDir += 1;
+                if (downPressed) verticalDir -= 1;
 
                 if (verticalDir !== 0) {
                     rig.object3D.position.y += verticalDir * this.data.verticalSpeed * dt;
@@ -113,7 +152,7 @@
                     moving = true;
                 }
 
-                // 3. Rotazione a scatti con levetta destra (sinistra/destra)
+                // Rotazione a scatti con levetta destra sinistra/destra
                 if (Math.abs(rightStick.x) > 0.65 && !this.snapCooldown) {
                     const deg = rightStick.x > 0 ? -30 : 30;
                     rig.object3D.rotation.y += THREE.MathUtils.degToRad(deg);
@@ -124,12 +163,12 @@
                 }
 
                 if (this.statusEl) {
-                    const pos = rig.object3D.position;
+                    const p = rig.object3D.position;
                     this.statusEl.setAttribute(
                         'value',
                         moving
-                            ? `SPOSTAMENTO ATTIVO | X:${pos.x.toFixed(1)} Y:${pos.y.toFixed(1)} Z:${pos.z.toFixed(1)}`
-                            : 'CONTROLLER PRONTO: STICK SX MUOVE | STICK DX / A-B SU-GIU'
+                            ? `PAD OK (${p.x.toFixed(1)}, ${p.y.toFixed(1)}, ${p.z.toFixed(1)})`
+                            : 'PAD OK: STICK SX / A-B'
                     );
                 }
             }
@@ -571,7 +610,7 @@
             const backCable = document.querySelector('#cable-back');
             const statusText = document.querySelector('#floor-display');
 
-            statusText.setAttribute('value', `PIANO ATTUALE: ${targetFloor}`);
+            statusText.setAttribute('value', `P${targetFloor}`);
 
             for (let i = 1; i <= 3; i++) {
                 const btn = document.querySelector(`#btn-floor-${i}`);
@@ -612,10 +651,10 @@
         <a-plane position="0 0 0" rotation="-90 0 0" width="14" height="14" color="#262B36" material="roughness: 0.85"></a-plane>
         <a-grid-helper position="0 0.01 0" size="14" divisions="14" color-center-line="#4A5262" color-grid="#333946"></a-grid-helper>
 
-        <!-- Rig Giocatore VR con lettura diretta Gamepad -->
-        <a-entity id="player-rig" position="0 0 3.6" gamepad-locomotion="speed: 2.4; verticalSpeed: 1.8">
+        <!-- Rig Giocatore VR con lettura combinata Gamepad + WebXR -->
+        <a-entity id="player-rig" position="0 0 3.6" gamepad-locomotion="speed: 2.5; verticalSpeed: 1.8">
             <a-camera position="0 1.6 0">
-                <a-cursor fuse="true" fuse-timeout="1000" color="#FFCC00" scale="0.8 0.8 0.8" raycaster="objects: .clickable"></a-cursor>
+                <a-cursor fuse="true" fuse-timeout="1000" color="#FFCC00" scale="0.7 0.7 0.7" raycaster="objects: .clickable"></a-cursor>
             </a-camera>
             <a-entity id="right-hand" laser-controls="hand: right" raycaster="objects: .clickable"></a-entity>
             <a-entity id="left-hand" laser-controls="hand: left" raycaster="objects: .clickable"></a-entity>
@@ -760,28 +799,28 @@
 
         </a-entity>
 
-        <!-- ================= CONSOLE DI CONTROLLO INTERATTIVA VR ================= -->
-        <a-entity position="0 0.9 2.35" rotation="-25 0 0">
-            <a-box position="0 0.06 -0.05" width="2.55" height="1.06" depth="0.05" color="#1C2129"></a-box>
-            <a-text id="floor-display" value="PIANO ATTUALE: 1" align="center" position="0 0.45 0" scale="0.45 0.45 0.45" color="#00FFCC"></a-text>
+        <!-- ================= PULSANTIERA PICCOLA E MINIMAL IN BASSO A SINISTRA ================= -->
+        <a-entity position="-1.05 0.55 2.0" rotation="-15 24 0" scale="0.62 0.62 0.62">
+            <a-box position="0 0.04 -0.03" width="1.15" height="0.68" depth="0.03" color="#1C2129" material="opacity: 0.92; transparent: true"></a-box>
+            <a-text id="floor-display" value="P1" align="center" position="0 0.25 0" scale="0.34 0.34 0.34" color="#00FFCC"></a-text>
 
-            <a-box id="btn-floor-1" position="-0.78 0.15 0" width="0.68" height="0.28" depth="0.08" color="#2ECC71" class="clickable" onclick="goToFloor(1)">
-                <a-text value="PIANO 1" align="center" position="0 0 0.05" scale="0.4 0.4 0.4" color="#FFF"></a-text>
+            <a-box id="btn-floor-1" position="-0.36 0.04 0" width="0.28" height="0.22" depth="0.05" color="#2ECC71" class="clickable" onclick="goToFloor(1)">
+                <a-text value="1" align="center" position="0 0 0.035" scale="0.4 0.4 0.4" color="#FFF"></a-text>
             </a-box>
 
-            <a-box id="btn-floor-2" position="0 0.15 0" width="0.68" height="0.28" depth="0.08" color="#34495E" class="clickable" onclick="goToFloor(2)">
-                <a-text value="PIANO 2" align="center" position="0 0 0.05" scale="0.4 0.4 0.4" color="#FFF"></a-text>
+            <a-box id="btn-floor-2" position="0 0.04 0" width="0.28" height="0.22" depth="0.05" color="#34495E" class="clickable" onclick="goToFloor(2)">
+                <a-text value="2" align="center" position="0 0 0.035" scale="0.4 0.4 0.4" color="#FFF"></a-text>
             </a-box>
 
-            <a-box id="btn-floor-3" position="0.78 0.15 0" width="0.68" height="0.28" depth="0.08" color="#34495E" class="clickable" onclick="goToFloor(3)">
-                <a-text value="PIANO 3" align="center" position="0 0 0.05" scale="0.4 0.4 0.4" color="#FFF"></a-text>
+            <a-box id="btn-floor-3" position="0.36 0.04 0" width="0.28" height="0.22" depth="0.05" color="#34495E" class="clickable" onclick="goToFloor(3)">
+                <a-text value="3" align="center" position="0 0 0.035" scale="0.4 0.4 0.4" color="#FFF"></a-text>
             </a-box>
 
-            <a-box id="btn-explode" position="0 -0.18 0" width="2.24" height="0.25" depth="0.08" color="#E74C3C" class="clickable" onclick="toggleExplode()">
-                <a-text value="ESPLODI / UNISCI COMPONENTI" align="center" position="0 0 0.05" scale="0.38 0.38 0.38" color="#FFF"></a-text>
+            <a-box id="btn-explode" position="0 -0.18 0" width="1.0" height="0.16" depth="0.05" color="#E74C3C" class="clickable" onclick="toggleExplode()">
+                <a-text value="ESPLODI" align="center" position="0 0 0.035" scale="0.28 0.28 0.28" color="#FFF"></a-text>
             </a-box>
 
-            <a-text id="vr-move-status" value="CONTROLLER: IN ATTESA (MUOVI UNA LEVETTA)" align="center" position="0 -0.39 0" scale="0.28 0.28 0.28" color="#FFD166"></a-text>
+            <a-text id="vr-move-status" value="PAD: ATTESA" align="center" position="0 -0.30 0" scale="0.22 0.22 0.22" color="#FFD166"></a-text>
         </a-entity>
 
     </a-scene>
