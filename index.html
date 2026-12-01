@@ -2,7 +2,7 @@
 <html lang="it">
 <head>
     <meta charset="UTF-8">
-    <title>Ascensore LEGO Technic VR - Struttura ad X e Fori Meccanici</title>
+    <title>Ascensore LEGO Technic VR - Controllo Gamepad</title>
     <script src="https://aframe.io/releases/1.4.0/aframe.min.js"></script>
     <script>
         let isExploded = false;
@@ -14,6 +14,126 @@
             2: { cabinY: 1.44, cwY: 1.46, rotX: 360,   fScale: 0.625, fPosY: 2.575, bScale: 1.90, bPosY: 2.43 },
             3: { cabinY: 2.34, cwY: 0.56, rotX: 720,   fScale: 0.25,  fPosY: 3.00,  bScale: 2.80, bPosY: 1.98 }
         };
+
+        // Lettura diretta dei gamepad WebXR per spostamento fluido e affidabile con i controller
+        AFRAME.registerComponent('gamepad-locomotion', {
+            schema: {
+                speed: { type: 'number', default: 2.4 },
+                verticalSpeed: { type: 'number', default: 1.8 },
+                deadzone: { type: 'number', default: 0.18 }
+            },
+            init: function () {
+                this.snapCooldown = false;
+                this.statusEl = document.querySelector('#vr-move-status');
+            },
+            getControllers: function () {
+                const gamepads = navigator.getGamepads ? navigator.getGamepads() : [];
+                let leftPad = null;
+                let rightPad = null;
+
+                for (let i = 0; i < gamepads.length; i++) {
+                    const gp = gamepads[i];
+                    if (!gp || !gp.connected) continue;
+                    if (gp.hand === 'left') leftPad = gp;
+                    else if (gp.hand === 'right') rightPad = gp;
+                    else if (!leftPad) leftPad = gp;
+                    else if (!rightPad) rightPad = gp;
+                }
+                return { leftPad, rightPad };
+            },
+            readStick: function (gp) {
+                if (!gp || !gp.axes) return { x: 0, y: 0 };
+                // Sui controller XR standard gli assi del thumbstick sono spesso [2, 3] o [0, 1]
+                let x = 0;
+                let y = 0;
+                if (gp.axes.length >= 4) {
+                    x = Math.abs(gp.axes[2]) > Math.abs(gp.axes[0]) ? gp.axes[2] : gp.axes[0];
+                    y = Math.abs(gp.axes[3]) > Math.abs(gp.axes[1]) ? gp.axes[3] : gp.axes[1];
+                } else if (gp.axes.length >= 2) {
+                    x = gp.axes[0];
+                    y = gp.axes[1];
+                }
+                const dz = this.data.deadzone;
+                return {
+                    x: Math.abs(x) > dz ? x : 0,
+                    y: Math.abs(y) > dz ? y : 0
+                };
+            },
+            tick: function (time, timeDelta) {
+                const dt = Math.min(timeDelta / 1000, 0.05);
+                const rig = this.el;
+                const camera = rig.querySelector('a-camera');
+                const { leftPad, rightPad } = this.getControllers();
+
+                if (!leftPad && !rightPad) {
+                    if (this.statusEl) {
+                        this.statusEl.setAttribute('value', 'CONTROLLER: IN ATTESA (MUOVI UNA LEVETTA)');
+                    }
+                    return;
+                }
+
+                const leftStick = this.readStick(leftPad);
+                const rightStick = this.readStick(rightPad);
+                let moving = false;
+
+                // 1. Spostamento orizzontale (avanti/indietro/destra/sinistra) con levetta sinistra
+                if (leftStick.x !== 0 || leftStick.y !== 0) {
+                    const forward = new THREE.Vector3();
+                    camera.object3D.getWorldDirection(forward);
+                    forward.y = 0;
+                    if (forward.lengthSq() > 0.0001) {
+                        forward.normalize();
+                    } else {
+                        forward.set(0, 0, -1);
+                    }
+
+                    const right = new THREE.Vector3();
+                    right.crossVectors(forward, new THREE.Vector3(0, 1, 0)).normalize();
+
+                    // In XR thumbstick y negativo = avanti
+                    rig.object3D.position.addScaledVector(forward, -leftStick.y * this.data.speed * dt);
+                    rig.object3D.position.addScaledVector(right, leftStick.x * this.data.speed * dt);
+                    moving = true;
+                }
+
+                // 2. Salita / Discesa con levetta destra (su/giù) o pulsanti A / B
+                let verticalDir = 0;
+                if (rightStick.y !== 0) {
+                    verticalDir = -rightStick.y;
+                }
+                if (rightPad && rightPad.buttons) {
+                    // Tasto A (spesso indice 4) = su, Tasto B (spesso indice 5) = giù
+                    if (rightPad.buttons[4] && rightPad.buttons[4].pressed) verticalDir += 1;
+                    if (rightPad.buttons[5] && rightPad.buttons[5].pressed) verticalDir -= 1;
+                }
+
+                if (verticalDir !== 0) {
+                    rig.object3D.position.y += verticalDir * this.data.verticalSpeed * dt;
+                    rig.object3D.position.y = Math.max(-0.5, Math.min(4.5, rig.object3D.position.y));
+                    moving = true;
+                }
+
+                // 3. Rotazione a scatti con levetta destra (sinistra/destra)
+                if (Math.abs(rightStick.x) > 0.65 && !this.snapCooldown) {
+                    const deg = rightStick.x > 0 ? -30 : 30;
+                    rig.object3D.rotation.y += THREE.MathUtils.degToRad(deg);
+                    this.snapCooldown = true;
+                    moving = true;
+                } else if (Math.abs(rightStick.x) < 0.25) {
+                    this.snapCooldown = false;
+                }
+
+                if (this.statusEl) {
+                    const pos = rig.object3D.position;
+                    this.statusEl.setAttribute(
+                        'value',
+                        moving
+                            ? `SPOSTAMENTO ATTIVO | X:${pos.x.toFixed(1)} Y:${pos.y.toFixed(1)} Z:${pos.z.toFixed(1)}`
+                            : 'CONTROLLER PRONTO: STICK SX MUOVE | STICK DX / A-B SU-GIU'
+                    );
+                }
+            }
+        });
 
         function createRoundedRectShape(width, height, radius) {
             const shape = new THREE.Shape();
@@ -33,8 +153,7 @@
             return shape;
         }
 
-        // Rettangolo con foro circolare interno (per boccole, flange e carrucole con foro)
-        function createRingShape(outerRadius, innerRadius, segments = 28) {
+        function createRingShape(outerRadius, innerRadius) {
             const shape = new THREE.Shape();
             shape.absarc(0, 0, outerRadius, 0, Math.PI * 2, false);
 
@@ -59,7 +178,6 @@
             return shape;
         }
 
-        // Disco/cilindro forato lungo l'asse X (per carrucole e rocchetti con foro d'albero)
         AFRAME.registerComponent('holed-disc-x', {
             schema: {
                 outerRadius: { type: 'number', default: 0.14 },
@@ -173,7 +291,6 @@
             }
         });
 
-        // Trave incrociata ad X per i fianchi della torre
         AFRAME.registerComponent('x-truss', {
             schema: {
                 width: { type: 'number', default: 0.6 },
@@ -412,7 +529,6 @@
             if (isExploded) {
                 btnExplode.setAttribute('color', '#F39C12');
                 setAnim(motorGroup, 'exp', 'position', '-0.78 3.68 -0.45', 1000, 'easeOutQuad');
-                // Sfila l'albero verso destra lasciando ben visibile il foro passante nella carrucola e nei supporti
                 setAnim(shaft, 'exp', 'position', '1.15 3.35 0.05', 1000, 'easeOutQuad');
                 setAnim(pulley, 'exp', 'position', '0 3.72 0.72', 1000, 'easeOutQuad');
                 setAnim(cabin, 'exp', 'position', '0 1.25 1.25', 1000, 'easeOutQuad');
@@ -496,13 +612,13 @@
         <a-plane position="0 0 0" rotation="-90 0 0" width="14" height="14" color="#262B36" material="roughness: 0.85"></a-plane>
         <a-grid-helper position="0 0.01 0" size="14" divisions="14" color-center-line="#4A5262" color-grid="#333946"></a-grid-helper>
 
-        <!-- Camera, Cursore Gaze e Controller VR -->
-        <a-entity position="0 1.75 4.35">
-            <a-camera>
+        <!-- Rig Giocatore VR con lettura diretta Gamepad -->
+        <a-entity id="player-rig" position="0 0 3.6" gamepad-locomotion="speed: 2.4; verticalSpeed: 1.8">
+            <a-camera position="0 1.6 0">
                 <a-cursor fuse="true" fuse-timeout="1000" color="#FFCC00" scale="0.8 0.8 0.8" raycaster="objects: .clickable"></a-cursor>
             </a-camera>
-            <a-entity laser-controls="hand: right" raycaster="objects: .clickable"></a-entity>
-            <a-entity laser-controls="hand: left" raycaster="objects: .clickable"></a-entity>
+            <a-entity id="right-hand" laser-controls="hand: right" raycaster="objects: .clickable"></a-entity>
+            <a-entity id="left-hand" laser-controls="hand: left" raycaster="objects: .clickable"></a-entity>
         </a-entity>
 
         <!-- ================= ASCENSORE LEGO TECHNIC AD X ================= -->
@@ -540,10 +656,9 @@
                 <a-entity lego-beam="length: 0.68; width: 0.075; depth: 0.062; color: #969EAC; socketColor: #14171D; holes: 8; axis: z" position="-0.45 2.85 0"></a-entity>
                 <a-entity lego-beam="length: 0.68; width: 0.075; depth: 0.062; color: #969EAC; socketColor: #14171D; holes: 8; axis: z" position="0.45 2.85 0"></a-entity>
 
-                <!-- Supporti superiori con foro d'albero (z = 0.05) -->
+                <!-- Supporti superiori con foro d'albero -->
                 <a-entity lego-beam="length: 0.52; width: 0.068; depth: 0.058; color: #848C99; socketColor: #14171D; holes: 6; axis: y" position="-0.25 3.15 0.05"></a-entity>
                 <a-entity lego-beam="length: 0.52; width: 0.068; depth: 0.058; color: #848C99; socketColor: #14171D; holes: 6; axis: y" position="0.25 3.15 0.05"></a-entity>
-                <!-- Boccole forate fisse sui supporti dove passa l'albero -->
                 <a-entity holed-disc-x="outerRadius: 0.042; innerRadius: 0.023; length: 0.065; color: #363C47" position="-0.25 3.35 0.05"></a-entity>
                 <a-entity holed-disc-x="outerRadius: 0.042; innerRadius: 0.023; length: 0.065; color: #363C47" position="0.25 3.35 0.05"></a-entity>
             </a-entity>
@@ -564,20 +679,16 @@
             <!-- 4. MOTORE MINDSTORMS SAGOMATO -->
             <a-entity id="motor-assembly" mindstorms-motor position="-0.25 3.28 -0.15"></a-entity>
 
-            <!-- 5. ALBERO NERO DI TRASMISSIONE (sfilabile in esplosione lasciando i fori) -->
+            <!-- 5. ALBERO NERO DI TRASMISSIONE -->
             <a-cylinder id="motor-shaft" position="0 3.35 0.05" rotation="0 0 90" radius="0.022" height="0.98" color="#15181E" material="roughness: 0.38"></a-cylinder>
 
-            <!-- 6. CARRUCOLA / ROCCHETTO CON FORO PASSANTE PER L'ALBERO -->
+            <!-- 6. CARRUCOLA / ROCCHETTO CON FORO PASSANTE -->
             <a-entity id="pulley-system" position="0 3.35 0.05">
-                <!-- Flangia sinistra gialla forata -->
                 <a-entity holed-disc-x="outerRadius: 0.145; innerRadius: 0.025; length: 0.022; color: #F4C414" position="-0.085 0 0"></a-entity>
-                <!-- Rocchetto centrale forato con spago -->
                 <a-entity holed-disc-x="outerRadius: 0.082; innerRadius: 0.025; length: 0.146; color: #E8D7B7; roughness: 0.78" position="0 0 0"></a-entity>
-                <!-- Spire di corda in rilievo -->
                 <a-torus position="-0.035 0 0" rotation="0 90 0" radius="0.088" radius-tubular="0.009" color="#D6C098"></a-torus>
                 <a-torus position="0 0 0" rotation="0 90 0" radius="0.088" radius-tubular="0.009" color="#DEC9A4"></a-torus>
                 <a-torus position="0.035 0 0" rotation="0 90 0" radius="0.088" radius-tubular="0.009" color="#D6C098"></a-torus>
-                <!-- Flangia destra rossa forata -->
                 <a-entity holed-disc-x="outerRadius: 0.145; innerRadius: 0.025; length: 0.022; color: #D93025" position="0.085 0 0"></a-entity>
             </a-entity>
 
@@ -600,19 +711,16 @@
                 <a-entity lego-plate="width: 0.68; height: 0.48; thickness: 0.045; radius: 0.025; color: #232730" position="0 -0.42 0"></a-entity>
                 <a-entity lego-plate="width: 0.56; height: 0.38; thickness: 0.025; radius: 0.015; color: #8A929E" position="0 -0.39 0"></a-entity>
 
-                <!-- 4 Montanti angolari della cabina -->
                 <a-entity lego-beam="length: 0.84; width: 0.055; depth: 0.05; color: #D8DDE6; holes: 7; axis: y" position="-0.30 0 0.20"></a-entity>
                 <a-entity lego-beam="length: 0.84; width: 0.055; depth: 0.05; color: #D8DDE6; holes: 7; axis: y" position="0.30 0 0.20"></a-entity>
                 <a-entity lego-beam="length: 0.84; width: 0.055; depth: 0.05; color: #1B1E26; holes: 7; axis: y" position="-0.30 0 -0.20"></a-entity>
                 <a-entity lego-beam="length: 0.84; width: 0.055; depth: 0.05; color: #1B1E26; holes: 7; axis: y" position="0.30 0 -0.20"></a-entity>
 
-                <!-- Traversi laterali -->
                 <a-entity lego-beam="length: 0.44; width: 0.05; depth: 0.045; color: #7C8492; holes: 4; axis: z" position="-0.30 0.22 0"></a-entity>
                 <a-entity lego-beam="length: 0.44; width: 0.05; depth: 0.045; color: #7C8492; holes: 4; axis: z" position="0.30 0.22 0"></a-entity>
                 <a-entity lego-beam="length: 0.44; width: 0.05; depth: 0.045; color: #7C8492; holes: 4; axis: z" position="-0.30 -0.22 0"></a-entity>
                 <a-entity lego-beam="length: 0.44; width: 0.05; depth: 0.045; color: #7C8492; holes: 4; axis: z" position="0.30 -0.22 0"></a-entity>
 
-                <!-- Telaietto centrale grigio di carico -->
                 <a-entity id="cabin-inner-frame" position="0 0 0">
                     <a-entity lego-beam="length: 0.76; width: 0.052; depth: 0.048; color: #A8B0BC; holes: 6; axis: y" position="-0.14 0 0.14"></a-entity>
                     <a-entity lego-beam="length: 0.76; width: 0.052; depth: 0.048; color: #A8B0BC; holes: 6; axis: y" position="0.14 0 0.14"></a-entity>
@@ -654,24 +762,26 @@
 
         <!-- ================= CONSOLE DI CONTROLLO INTERATTIVA VR ================= -->
         <a-entity position="0 0.9 2.35" rotation="-25 0 0">
-            <a-box position="0 0.1 -0.05" width="2.45" height="0.92" depth="0.05" color="#1C2129"></a-box>
-            <a-text id="floor-display" value="PIANO ATTUALE: 1" align="center" position="0 0.39 0" scale="0.45 0.45 0.45" color="#00FFCC"></a-text>
+            <a-box position="0 0.06 -0.05" width="2.55" height="1.06" depth="0.05" color="#1C2129"></a-box>
+            <a-text id="floor-display" value="PIANO ATTUALE: 1" align="center" position="0 0.45 0" scale="0.45 0.45 0.45" color="#00FFCC"></a-text>
 
-            <a-box id="btn-floor-1" position="-0.76 0.08 0" width="0.66" height="0.3" depth="0.08" color="#2ECC71" class="clickable" onclick="goToFloor(1)">
+            <a-box id="btn-floor-1" position="-0.78 0.15 0" width="0.68" height="0.28" depth="0.08" color="#2ECC71" class="clickable" onclick="goToFloor(1)">
                 <a-text value="PIANO 1" align="center" position="0 0 0.05" scale="0.4 0.4 0.4" color="#FFF"></a-text>
             </a-box>
 
-            <a-box id="btn-floor-2" position="0 0.08 0" width="0.66" height="0.3" depth="0.08" color="#34495E" class="clickable" onclick="goToFloor(2)">
+            <a-box id="btn-floor-2" position="0 0.15 0" width="0.68" height="0.28" depth="0.08" color="#34495E" class="clickable" onclick="goToFloor(2)">
                 <a-text value="PIANO 2" align="center" position="0 0 0.05" scale="0.4 0.4 0.4" color="#FFF"></a-text>
             </a-box>
 
-            <a-box id="btn-floor-3" position="0.76 0.08 0" width="0.66" height="0.3" depth="0.08" color="#34495E" class="clickable" onclick="goToFloor(3)">
+            <a-box id="btn-floor-3" position="0.78 0.15 0" width="0.68" height="0.28" depth="0.08" color="#34495E" class="clickable" onclick="goToFloor(3)">
                 <a-text value="PIANO 3" align="center" position="0 0 0.05" scale="0.4 0.4 0.4" color="#FFF"></a-text>
             </a-box>
 
-            <a-box id="btn-explode" position="0 -0.25 0" width="2.18" height="0.25" depth="0.08" color="#E74C3C" class="clickable" onclick="toggleExplode()">
+            <a-box id="btn-explode" position="0 -0.18 0" width="2.24" height="0.25" depth="0.08" color="#E74C3C" class="clickable" onclick="toggleExplode()">
                 <a-text value="ESPLODI / UNISCI COMPONENTI" align="center" position="0 0 0.05" scale="0.38 0.38 0.38" color="#FFF"></a-text>
             </a-box>
+
+            <a-text id="vr-move-status" value="CONTROLLER: IN ATTESA (MUOVI UNA LEVETTA)" align="center" position="0 -0.39 0" scale="0.28 0.28 0.28" color="#FFD166"></a-text>
         </a-entity>
 
     </a-scene>
